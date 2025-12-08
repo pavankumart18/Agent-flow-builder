@@ -1,572 +1,316 @@
-document.addEventListener('DOMContentLoaded', function () {
-    var responsiveMetrics = getResponsiveNodeMetrics();
+import { openaiConfig } from "bootstrap-llm-provider";
+import { html, render } from "lit-html";
+import saveform from "saveform";
+import { FlowGallery, getResponsiveNodeMetrics } from "./flowchart.js";
+import { CONFIG, DEFAULT_LLM_BASE_URL, LLM_STORAGE_KEY, TONE_CLASSES } from "./config.js";
+import { $, debounce, getMockData, normalizeFlowElements, requestFlowFromLLM } from "./utils.js";
 
-    var cy = cytoscape({
-        container: document.getElementById('cy-container'),
-        style: [
-            {
-                selector: 'node',
-                style: {
-                    'background-color': '#4A90E2',
-                    'background-gradient-stop-colors': '#4A90E2 #357ABD',
-                    'background-gradient-direction': 'to-bottom-right',
-                    'border-width': 3,
-                    'border-color': '#2C5F8D',
-                    'border-style': 'solid',
-                    'shape': 'round-rectangle',
-                    'label': 'data(label)',
-                    'text-valign': 'center',
-                    'text-halign': 'center',
-                    'color': '#ffffff',
-                    'text-outline-width': 1,
-                    'text-outline-color': '#1a1a1a',
-                    'text-outline-opacity': 0.3,
-                    'width': function(ele) {
-                        var label = ele.data('label') || '';
-                        var padding = responsiveMetrics.padding * 2;
-                        var perChar = responsiveMetrics.fontSize * 0.75;
-                        var estimated = label.length * perChar + padding;
-                        var maxContentWidth = responsiveMetrics.textMaxWidth + padding;
-                        return Math.max(160, Math.min(estimated, maxContentWidth));
-                    },
-                    'height': function(ele) {
-                        var label = ele.data('label') || '';
-                        var charsPerLine = Math.max(1, Math.floor((responsiveMetrics.textMaxWidth) / (responsiveMetrics.fontSize * 0.6)));
-                        var estimatedLines = Math.ceil(label.length / charsPerLine) || 1;
-                        return Math.max(70, estimatedLines * (responsiveMetrics.fontSize * 1.8) + responsiveMetrics.padding);
-                    },
-                    'padding': responsiveMetrics.padding + 'px',
-                    'font-family': 'Segoe UI, -apple-system, BlinkMacSystemFont, sans-serif',
-                    'font-size': responsiveMetrics.fontSize + 'px',
-                    'font-weight': '600',
-                    'text-wrap': 'wrap',
-                    'text-max-width': responsiveMetrics.textMaxWidth + 'px',
-                    'text-margin-y': 0,
-                    'overlay-opacity': 0
-                }
-            },
-            {
-                selector: 'edge',
-                style: {
-                    'width': 3,
-                    'line-color': '#4A90E2',
-                    'target-arrow-color': '#2C5F8D',
-                    'target-arrow-shape': 'triangle',
-                    'target-arrow-fill': 'filled',
-                    'arrow-scale': 1.5,
-                    'curve-style': 'bezier',
-                    'opacity': 1,
-                    'line-style': 'solid',
-                    'source-endpoint': 'outside-to-node',
-                    'target-endpoint': 'outside-to-node',
-                    'target-distance-from-node': 5
-                }
-            }
-        ],
-        userZoomingEnabled: true,
-        userPanningEnabled: true
-    });
+const statusEl = $("#flow-status");
+const demoCardsEl = $("#demo-cards");
+const promptInput = $("#promptInput");
+const generateBtn = $("#generateBtn");
+const settingsForm = $("#settings-form");
+const settingsResetBtn = $("#settingsReset");
+const modelInput = $("#llmModelSetting");
+const flowUploadInput = $("#flowUpload");
+const configureLlmBtn = $("#configure-llm");
+const flowGalleryEl = $("#flow-gallery");
+const flowEmptyStateEl = $("#flow-empty-state");
+const flowCardTemplate = $("#flow-card-template");
+const uploadSummaryEl = $("#uploadSummary");
 
-    var layoutOptions = {
-        name: 'breadthfirst',
-        directed: true,
-        padding: 30,
-        spacingFactor: responsiveMetrics.spacingFactor,
-        avoidOverlap: true,
-        nodeDimensionsIncludeLabels: true,
-        animate: true,
-        animationDuration: 650,
-        transform: function (node, position) {
-            // Swap axes so depth expands left-to-right instead of top-to-bottom
-            return { x: position.y, y: position.x };
-        }
-    };
+const state = {
+  uploadedFlow: null,
+  responsiveMetrics: getResponsiveNodeMetrics(),
+  orientation: "horizontal",
+  llmConfig: getStoredLlmConfig(),
+  settingsStore: null,
+  gallery: null,
+};
 
-    function buildFlow(elements) {
-        return new Promise(function (resolve) {
-            var index = 0;
-            var delay = 650;
-
-            function addNext() {
-                if (index >= elements.length) {
-                    fitToFlow();
-                    toggleButton(false);
-                    resolve();
-                    return;
-                }
-
-                cy.add(elements[index]);
-                cy.layout(layoutOptions).run();
-                index += 1;
-                setTimeout(addNext, delay);
-            }
-
-            if (elements.length === 0) {
-                toggleButton(false);
-                resolve();
-                return;
-            }
-
-            addNext();
-        });
-    }
-
-    function fitToFlow() {
-        cy.fit(cy.elements(), 80);
-        var currentZoom = cy.zoom();
-        if (currentZoom < 0.4) {
-            cy.zoom(0.4);
-            cy.center(cy.elements());
-        } else {
-            cy.center(cy.elements());
-        }
-    }
-
-    function toggleButton(disabled) {
-        var button = document.getElementById('generateBtn');
-        if (button) {
-            button.disabled = disabled;
-        }
-    }
-
-    var statusElement = document.getElementById('flow-status');
-    var loadingOverlay = document.getElementById('cy-loading');
-    var flowCard = document.getElementById('flowCard');
-    var DEFAULT_LLM_BASE_URL = 'https://llmfoundry.straive.com/openai/v1';
-
-    function setStatus(message, tone) {
-        if (!statusElement) return;
-        statusElement.textContent = message || '';
-        statusElement.classList.remove('text-muted', 'text-danger', 'text-success');
-        if (tone === 'error') {
-            statusElement.classList.add('text-danger');
-        } else if (tone === 'success') {
-            statusElement.classList.add('text-success');
-        } else {
-            statusElement.classList.add('text-muted');
-        }
-    }
-
-    function setLoadingState(isLoading) {
-        if (!loadingOverlay) return;
-        loadingOverlay.style.display = isLoading ? 'flex' : 'none';
-    }
-
-    function scrollFlowIntoView() {
-        var target = flowCard || document.getElementById('cy-container');
-        if (!target) return;
-        target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }
-
-    function updateResponsiveNodeStyle(forced) {
-        var latest = getResponsiveNodeMetrics();
-        var hasChanged = forced
-            || latest.fontSize !== responsiveMetrics.fontSize
-            || latest.textMaxWidth !== responsiveMetrics.textMaxWidth
-            || latest.padding !== responsiveMetrics.padding
-            || latest.spacingFactor !== responsiveMetrics.spacingFactor;
-
-        if (!hasChanged) return;
-
-        responsiveMetrics = latest;
-        layoutOptions.spacingFactor = responsiveMetrics.spacingFactor;
-        cy.style().selector('node').style({
-            'font-size': responsiveMetrics.fontSize + 'px',
-            'text-max-width': responsiveMetrics.textMaxWidth + 'px',
-            'padding': responsiveMetrics.padding + 'px'
-        }).update();
-        cy.style().update();
-        cy.layout(layoutOptions).run();
-        fitToFlow();
-    }
-
-    window.addEventListener('resize', debounce(function () {
-        updateResponsiveNodeStyle(false);
-    }, 200));
-
-    async function renderFlow(prompt) {
-        toggleButton(true);
-        setLoadingState(true);
-        scrollFlowIntoView();
-        cy.elements().remove();
-        try {
-            setStatus('Generating flow...', 'info');
-            var data = await generateFlowData(prompt);
-            if (!data || !data.length) {
-                setStatus('LLM returned no steps. Falling back to mock flow.', 'error');
-                data = getMockData(prompt);
-            }
-            await buildFlow(data);
-            setStatus(data && data.__source === 'llm' ? 'Flow generated via LLM configuration.' : 'Flow generated from mock template.', data && data.__source === 'llm' ? 'success' : 'info');
-        } catch (error) {
-            console.error(error);
-            setStatus(error.message || 'Unable to generate flow. Showing mock data instead.', 'error');
-            var fallback = getMockData(prompt);
-            await buildFlow(fallback);
-        } finally {
-            setLoadingState(false);
-            toggleButton(false);
-        }
-    }
-
-    document.getElementById('generateBtn').addEventListener('click', function () {
-        var prompt = document.getElementById('promptInput').value.toLowerCase();
-        renderFlow(prompt);
-    });
-
-    renderFlow(document.getElementById('promptInput').value.toLowerCase());
-
-    var llmForm = document.getElementById('llm-config-form');
-    var llmBaseUrlInput = document.getElementById('llmBaseUrl');
-    var llmApiKeyInput = document.getElementById('llmApiKey');
-    var llmModelInput = document.getElementById('llmModel');
-    var llmSummary = document.getElementById('llmConfigSummary');
-    var llmStorageKey = 'agentFlow.llmConfig';
-
-    if (llmForm) {
-        populateLlmConfig();
-        llmForm.addEventListener('submit', function (event) {
-            event.preventDefault();
-            saveLlmConfig();
-        });
-    }
-
-    var clearBtn = document.getElementById('llmClearBtn');
-    if (clearBtn) {
-        clearBtn.addEventListener('click', function () {
-            localStorage.removeItem(llmStorageKey);
-            if (llmBaseUrlInput) llmBaseUrlInput.value = DEFAULT_LLM_BASE_URL;
-            if (llmApiKeyInput) llmApiKeyInput.value = '';
-            if (llmModelInput) llmModelInput.value = '';
-            updateLlmSummary({});
-        });
-    }
-
-    async function generateFlowData(prompt) {
-        var config = getSavedLlmConfig();
-        if (config && config.baseUrl && config.apiKey && config.model) {
-            try {
-                setStatus('Contacting LLM at ' + config.baseUrl + ' ...', 'info');
-                var llmData = await requestFlowFromLLM(prompt, config);
-                if (llmData && llmData.length) {
-                    llmData.__source = 'llm';
-                    return llmData;
-                }
-            } catch (error) {
-                console.warn('LLM request failed, falling back to mock data.', error);
-                setStatus('LLM request failed: ' + (error.message || error), 'error');
-            }
-        }
-        return getMockData(prompt);
-    }
-
-    function getMockData(keyword) {
-        if (keyword.includes('construction') || keyword.includes('build')) {
-            return [
-                { data: { id: 'a', label: 'Site Survey' } },
-                { data: { id: 'b', label: 'Excavation' } },
-                { data: { id: 'c', label: 'Foundation' } },
-                { data: { id: 'd', label: 'Framing' } },
-                { data: { id: 'e', label: 'Plumbing' } },
-                { data: { id: 'f', label: 'Electrical' } },
-                { data: { id: 'g', label: 'Finishing' } },
-                { data: { source: 'a', target: 'b' } },
-                { data: { source: 'b', target: 'c' } },
-                { data: { source: 'c', target: 'd' } },
-                { data: { source: 'd', target: 'e' } },
-                { data: { source: 'd', target: 'f' } },
-                { data: { source: 'e', target: 'g' } },
-                { data: { source: 'f', target: 'g' } }
-            ];
-        }
-        return [
-            { data: { id: 'start', label: 'Start Prompt' } },
-            { data: { id: 'agentA', label: 'Agent A Processing' } },
-            { data: { id: 'agentB', label: 'Agent B Review' } },
-            { data: { id: 'research', label: 'Parallel Research' } },
-            { data: { id: 'implementation', label: 'Implementation Path' } },
-            { data: { id: 'merge', label: 'Merge Insights' } },
-            { data: { id: 'final', label: 'Final Output' } },
-            { data: { source: 'start', target: 'agentA' } },
-            { data: { source: 'start', target: 'research' } },
-            { data: { source: 'agentA', target: 'agentB' } },
-            { data: { source: 'research', target: 'implementation' } },
-            { data: { source: 'agentB', target: 'merge' } },
-            { data: { source: 'implementation', target: 'merge' } },
-            { data: { source: 'merge', target: 'final' } }
-        ];
-    }
-
-    function getSavedLlmConfig() {
-        var stored = {};
-        try {
-            stored = JSON.parse(localStorage.getItem(llmStorageKey) || '{}');
-        } catch (error) {
-            console.warn('Unable to parse LLM config', error);
-        }
-        if (!stored || typeof stored !== 'object') stored = {};
-        if (!stored.baseUrl) stored.baseUrl = DEFAULT_LLM_BASE_URL;
-        return stored;
-    }
-
-    function populateLlmConfig() {
-        var stored = getSavedLlmConfig();
-
-        if (llmBaseUrlInput) llmBaseUrlInput.value = stored.baseUrl || DEFAULT_LLM_BASE_URL;
-        if (llmApiKeyInput && stored.apiKey) llmApiKeyInput.value = stored.apiKey;
-        if (llmModelInput && stored.model) llmModelInput.value = stored.model;
-
-        updateLlmSummary(stored);
-    }
-
-    function saveLlmConfig() {
-        var config = {
-            baseUrl: llmBaseUrlInput ? (llmBaseUrlInput.value.trim() || DEFAULT_LLM_BASE_URL) : DEFAULT_LLM_BASE_URL,
-            apiKey: llmApiKeyInput ? llmApiKeyInput.value.trim() : '',
-            model: llmModelInput ? llmModelInput.value.trim() : ''
-        };
-        localStorage.setItem(llmStorageKey, JSON.stringify(config));
-        updateLlmSummary(config);
-    }
-
-    function updateLlmSummary(config) {
-        if (!llmSummary) return;
-        var hasData = config.baseUrl || config.apiKey || config.model;
-        if (!hasData) {
-            llmSummary.textContent = 'No LLM configuration saved yet. Pull defaults from config.json the way the reference app does.';
-            return;
-        }
-
-        llmSummary.innerHTML = ''
-            + '<strong>Current setup</strong><br>'
-            + 'Base URL: ' + escapeHtml(config.baseUrl || 'n/a') + '<br>'
-            + 'Model: ' + escapeHtml(config.model || 'n/a') + '<br>'
-            + 'API Key stored locally' + (config.apiKey ? ' (' + (config.apiKey.length > 4 ? escapeHtml(config.apiKey.slice(0, 4) + '...') : 'set') + ')' : ' (not set)')
-            + '<small class="d-block mt-2 text-muted">Mirror the agent-builder flow: capture credentials once, then reuse them for architect + specialist calls.</small>';
-    }
-
-    async function requestFlowFromLLM(topic, config) {
-        var baseUrl = (config.baseUrl || '').replace(/\/$/, '');
-        if (!baseUrl) throw new Error('Missing LLM base URL.');
-        var url = baseUrl + '/chat/completions';
-        var model = config.model || 'gpt-4o-mini';
-        var systemPrompt = [
-            'You generate flowcharts as JSON for Cytoscape.',
-            'Return an object with "nodes" and "edges". Nodes must look like {"id":"unique","label":"Readable label"}.',
-            'Edges must look like {"source":"nodeId","target":"nodeId"} and may branch or converge to form a network.',
-            'Include up to 8 nodes that reflect the user prompt, encourage parallel branches when it makes sense, and finish with a terminal node.',
-            'Respond with JSON only, no prose, and ensure the payload parses without modification.'
-        ].join(' ');
-        var body = {
-            model: model,
-            messages: [
-                { role: 'system', content: systemPrompt },
-                { role: 'user', content: 'Create a hierarchical process for: ' + topic }
-            ],
-            stream: false
-        };
-        var response = await fetch(url, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Authorization': 'Bearer ' + config.apiKey
-            },
-            body: JSON.stringify(body)
-        });
-        if (!response.ok) {
-            var errorText = await response.text();
-            throw new Error('LLM error: ' + response.status + ' ' + response.statusText + ' - ' + errorText);
-        }
-        var payload = await response.json();
-        var choice = payload?.choices?.[0];
-        
-        // Check for content in various possible locations
-        var content = choice?.message?.content;
-        if (!content && choice?.delta?.content) {
-            content = choice.delta.content;
-        }
-        if (!content && choice?.message?.text) {
-            content = choice.message.text;
-        }
-        
-        var finishReason = choice?.finish_reason;
-        var refusal = choice?.message?.refusal;
-        
-        // Debug logging
-        console.log('LLM Response:', {
-            finish_reason: finishReason,
-            content_length: content ? content.length : 0,
-            content_preview: content ? content.substring(0, 100) : 'null',
-            usage: payload?.usage,
-            refusal: refusal,
-            choice_keys: choice ? Object.keys(choice) : [],
-            message_keys: choice?.message ? Object.keys(choice.message) : []
-        });
-        
-        // Check if content is empty or just whitespace
-        if (!content || (typeof content === 'string' && content.trim().length === 0)) {
-            var errorMsg = 'LLM response has empty content.';
-            if (finishReason) {
-                errorMsg += ' Finish reason: ' + finishReason;
-                if (finishReason === 'length') {
-                    errorMsg += ' (Token limit reached. The model may have generated content but it was truncated or filtered.)';
-                    setStatus('LLM output was truncated by the provider. Try a shorter prompt or adjust the upstream account limits, then retry.', 'error');
-                } else if (finishReason === 'stop') {
-                    errorMsg += ' (Model stopped generating, but content is empty.)';
-                } else if (finishReason === 'content_filter') {
-                    errorMsg += ' (Content was filtered by safety systems.)';
-                }
-            }
-            if (refusal) {
-                errorMsg += ' Refusal reason: ' + (typeof refusal === 'string' ? refusal : JSON.stringify(refusal));
-            }
-            // Log the full payload for debugging
-            console.error('Full LLM payload:', JSON.stringify(payload, null, 2));
-            console.error('Choice object:', JSON.stringify(choice, null, 2));
-            
-            // If we have usage tokens but no content, this is likely an API issue
-            if (payload?.usage?.completion_tokens > 0) {
-                errorMsg += ' Note: API consumed ' + payload.usage.completion_tokens + ' completion tokens but returned no content. This may indicate an API configuration issue.';
-            }
-            
-            throw new Error(errorMsg);
-        }
-        
-        var parsed = extractJsonPayload(content);
-        return normalizeFlowElements(parsed);
-    }
-
-    function extractJsonPayload(content) {
-        if (content && typeof content === 'object' && !Array.isArray(content)) {
-            if (Array.isArray(content.nodes) || Array.isArray(content.edges) || Array.isArray(content.elements)) {
-                return content;
-            }
-            if (typeof content.text === 'string') {
-                content = content.text;
-            } else if (typeof content.content === 'string') {
-                content = content.content;
-            }
-        } else if (Array.isArray(content)) {
-            content = content
-                .map(function (segment) {
-                    if (!segment) return '';
-                    if (typeof segment === 'string') return segment;
-                    if (typeof segment === 'object') {
-                        if (typeof segment.text === 'string') return segment.text;
-                        if (typeof segment.content === 'string') return segment.content;
-                    }
-                    return '';
-                })
-                .filter(function (segment) { return segment && segment.trim().length; })
-                .join('\n');
-        }
-
-        if (typeof content !== 'string') return content || {};
-        var trimmed = content.trim();
-        if (trimmed.startsWith('```')) {
-            trimmed = trimmed.replace(/^```(?:json)?/i, '');
-            if (trimmed.endsWith('```')) {
-                trimmed = trimmed.slice(0, -3);
-            }
-        }
-        trimmed = trimmed.trim();
-        try {
-            return JSON.parse(trimmed);
-        } catch (error) {
-            throw new Error('LLM response was not valid JSON.');
-        }
-    }
-
-    function normalizeFlowElements(parsed) {
-        if (!parsed) return [];
-
-        if (Array.isArray(parsed)) {
-            var cytoscapeElements = parsed.filter(function (element) {
-                var data = element && element.data;
-                return data && (data.id || (data.source && data.target));
-            });
-            if (cytoscapeElements.length) {
-                return cytoscapeElements;
-            }
-        }
-
-        var nodes = [];
-        var edges = [];
-
-        if (Array.isArray(parsed.nodes)) {
-            nodes = parsed.nodes;
-        } else if (parsed.data && Array.isArray(parsed.data.nodes)) {
-            nodes = parsed.data.nodes;
-        } else if (parsed.graph && Array.isArray(parsed.graph.nodes)) {
-            nodes = parsed.graph.nodes;
-        }
-
-        if (Array.isArray(parsed.edges)) {
-            edges = parsed.edges;
-        } else if (parsed.data && Array.isArray(parsed.data.edges)) {
-            edges = parsed.data.edges;
-        } else if (parsed.graph && Array.isArray(parsed.graph.edges)) {
-            edges = parsed.graph.edges;
-        } else if (Array.isArray(parsed.links)) {
-            edges = parsed.links;
-        } else if (Array.isArray(parsed.connections)) {
-            edges = parsed.connections;
-        }
-
-        if (!nodes.length && Array.isArray(parsed.elements)) {
-            nodes = parsed.elements
-                .map(function (element) { return element && element.data && element.data.id ? { id: element.data.id, label: element.data.label } : null; })
-                .filter(function (element) { return element; });
-            edges = parsed.elements
-                .map(function (element) { return element && element.data && element.data.source && element.data.target ? { source: element.data.source, target: element.data.target } : null; })
-                .filter(function (element) { return element; });
-        }
-
-        var cyNodes = nodes
-            .filter(function (node) { return node && node.id && node.label; })
-            .map(function (node) { return { data: { id: String(node.id), label: String(node.label) } }; });
-        var cyEdges = edges
-            .filter(function (edge) { return edge && edge.source && edge.target; })
-            .map(function (edge) { return { data: { source: String(edge.source), target: String(edge.target) } }; });
-        return cyNodes.concat(cyEdges);
-    }
-
-
-    function getResponsiveNodeMetrics() {
-        var width = window.innerWidth || document.documentElement.clientWidth || 1200;
-        if (width >= 1600) {
-            return { fontSize: 22, textMaxWidth: 360, padding: 30, spacingFactor: 1.3 };
-        }
-        if (width >= 1366) {
-            return { fontSize: 20, textMaxWidth: 320, padding: 26, spacingFactor: 1.25 };
-        }
-        if (width >= 1200) {
-            return { fontSize: 18, textMaxWidth: 280, padding: 24, spacingFactor: 1.2 };
-        }
-        if (width >= 992) {
-            return { fontSize: 17, textMaxWidth: 250, padding: 22, spacingFactor: 1.15 };
-        }
-        if (width >= 768) {
-            return { fontSize: 16, textMaxWidth: 230, padding: 20, spacingFactor: 1.1 };
-        }
-        return { fontSize: 15, textMaxWidth: 200, padding: 18, spacingFactor: 1.05 };
-    }
-
-    function debounce(fn, wait) {
-        var timeout;
-        return function () {
-            var context = this;
-            var args = arguments;
-            clearTimeout(timeout);
-            timeout = setTimeout(function () {
-                fn.apply(context, args);
-            }, wait);
-        };
-    }
-
-    function escapeHtml(text) {
-        var span = document.createElement('span');
-        span.textContent = text;
-        return span.innerHTML;
-    }
+init().catch((error) => {
+  console.error("Failed to boot demo", error);
+  setStatus(error.message || "Unable to boot demo", "error");
 });
+
+async function init() {
+  hydrateCopy();
+  setupDemoCards(CONFIG.demos || []);
+  state.settingsStore = saveform("#settings-form", { prefix: "agentFlow_", dropEmpty: true });
+  hydrateSettingsFromConfig();
+  setupEventListeners();
+  state.orientation = getSettings().layoutOrientation || state.orientation;
+  state.gallery = new FlowGallery({
+    template: flowCardTemplate,
+    galleryEl: flowGalleryEl,
+    emptyStateEl: flowEmptyStateEl,
+  });
+  renderFlow((promptInput?.value || CONFIG.defaults?.prompt || "construction").toLowerCase());
+}
+
+function hydrateCopy() {
+  const { title, subtitle, narrative } = CONFIG;
+  $("#app-title").textContent = title || "Agent Flowchart Builder";
+  document.title = title || "Agent Flowchart Builder";
+  $("#app-subtitle").textContent = subtitle || "Generate agent workflows from any prompt.";
+  const narrativeText = Array.isArray(narrative) ? narrative : [narrative || "Sketch orchestrations from a single text prompt."];
+  render(narrativeText.map((copy) => html`<p class="mb-2">${copy}</p>`), $("#app-narrative"));
+}
+
+function setupDemoCards(demos) {
+  if (!demoCardsEl) return;
+  if (!demos.length) {
+    demoCardsEl.classList.add("d-none");
+    return;
+  }
+  render(
+    demos.map(
+      ({ icon, title, body, prompt }) => html`
+        <div class="col-md-4 col-lg-3">
+          <div class="card demo-card h-100 text-center">
+            <div class="card-body d-flex flex-column">
+              <div class="mb-3"><i class="${icon} display-5 text-primary" aria-hidden="true"></i></div>
+              <h6 class="card-title h5 mb-2">${title}</h6>
+              <p class="card-text">${body}</p>
+              <button class="mt-auto btn btn-outline-primary" data-demo-prompt=${prompt}>Load Prompt</button>
+            </div>
+          </div>
+        </div>`,
+    ),
+    demoCardsEl,
+  );
+}
+
+function hydrateSettingsFromConfig() {
+  const defaults = CONFIG.defaults || {};
+  if (promptInput && !promptInput.value) promptInput.value = defaults.prompt || "construction";
+  if (settingsForm) {
+    const maxNodes = settingsForm.querySelector("#maxNodes");
+    const layout = settingsForm.querySelector("#layoutOrientation");
+    if (maxNodes && !maxNodes.value) maxNodes.value = defaults.maxNodes || 8;
+    if (layout && !layout.value) layout.value = defaults.orientation || "horizontal";
+    if (modelInput && !modelInput.value) modelInput.value = defaults.model || "gpt-4.1-mini";
+  }
+  renderUploadSummary();
+}
+
+function setupEventListeners() {
+  demoCardsEl?.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-demo-prompt]");
+    if (!button) return;
+    if (promptInput) promptInput.value = button.getAttribute("data-demo-prompt");
+    renderFlow(promptInput.value.toLowerCase());
+  });
+
+  generateBtn?.addEventListener("click", (event) => {
+    event.preventDefault();
+    renderFlow((promptInput?.value || "").toLowerCase());
+  });
+
+  promptInput?.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      renderFlow((promptInput?.value || "").toLowerCase());
+    }
+  });
+
+  window.addEventListener(
+    "resize",
+    debounce(() => updateResponsiveNodeStyle(false), 200),
+  );
+
+  configureLlmBtn?.addEventListener("click", async () => {
+    const creds = await openaiConfig({
+      show: true,
+      baseUrl: state.llmConfig?.baseUrl || DEFAULT_LLM_BASE_URL,
+      apiKey: state.llmConfig?.apiKey || "",
+      model: getSettings().model,
+    });
+    if (!creds) return;
+    state.llmConfig = {
+      baseUrl: creds.baseUrl || state.llmConfig.baseUrl,
+      apiKey: creds.apiKey || state.llmConfig.apiKey,
+    };
+    saveLlmConfig(state.llmConfig);
+    setStatus("LLM credentials saved locally.", "success");
+  });
+
+  settingsForm?.addEventListener("change", () => {
+    state.settingsStore?.save();
+    state.orientation = getSettings().layoutOrientation || "horizontal";
+    state.gallery?.forEach((card) => card.updateMetrics(state.responsiveMetrics, state.orientation));
+  });
+
+  settingsResetBtn?.addEventListener("click", () => {
+    state.settingsStore?.clear();
+    settingsForm?.reset();
+    hydrateSettingsFromConfig();
+    state.uploadedFlow = null;
+    if (flowUploadInput) flowUploadInput.value = "";
+    state.orientation = getSettings().layoutOrientation || "horizontal";
+    state.gallery?.forEach((card) => card.updateMetrics(state.responsiveMetrics, state.orientation));
+  });
+
+  flowUploadInput?.addEventListener("change", handleFlowUpload);
+}
+
+async function renderFlow(rawPrompt) {
+  const prompt = rawPrompt?.trim() || CONFIG.defaults?.prompt || "construction";
+  if (!prompt) return;
+  if (!state.gallery) return;
+
+  const card = state.gallery.createCard(prompt, state.responsiveMetrics, state.orientation);
+  card.setLoading(true);
+  card.scrollIntoView();
+  toggleGenerateButton(true);
+
+  try {
+    setStatus("Generating flow...", "info");
+    let data;
+    if (state.uploadedFlow?.length) {
+      data = state.uploadedFlow.map((element) => ({ ...element, data: { ...element.data } }));
+      data.__source = "upload";
+    } else {
+      data = await generateFlowData(prompt);
+    }
+
+    if (!data || !data.length) {
+      setStatus("LLM returned no steps. Falling back to mock flow.", "error");
+      data = getMockData(prompt);
+    }
+
+    await card.renderElements(data);
+    if (data.__source === "llm") {
+      setStatus("Flow generated via connected LLM.", "success");
+      card.setMeta("LLM result");
+    } else if (data.__source === "upload") {
+      setStatus("Flow rendered from uploaded JSON.", "info");
+      card.setMeta("Uploaded JSON");
+    } else {
+      setStatus("Flow generated from mock template.", "muted");
+      card.setMeta("Mock template");
+    }
+  } catch (error) {
+    console.error(error);
+    setStatus(error.message || "Unable to generate flow. Showing mock data instead.", "error");
+    const fallback = getMockData(prompt);
+    await card.renderElements(fallback);
+    card.setMeta("Mock template");
+  } finally {
+    card.setLoading(false);
+    toggleGenerateButton(false);
+  }
+}
+
+async function generateFlowData(prompt) {
+  const config = getLlmConfig();
+  if (config.baseUrl && config.apiKey) {
+    try {
+      setStatus(`Contacting LLM at ${config.baseUrl} ...`, "info");
+      const llmData = await requestFlowFromLLM(prompt, config, getSettings());
+      if (llmData?.length) {
+        llmData.__source = "llm";
+        return llmData;
+      }
+    } catch (error) {
+      console.warn("LLM request failed, falling back to mock data.", error);
+      setStatus(`LLM request failed: ${error.message || error}`, "error");
+    }
+  }
+  return getMockData(prompt);
+}
+
+function handleFlowUpload(event) {
+  const file = event.target.files[0];
+  if (!file) {
+    state.uploadedFlow = null;
+    renderUploadSummary("No file selected.");
+    return;
+  }
+  file
+    .text()
+    .then((text) => {
+      const parsed = JSON.parse(text);
+      const normalized = normalizeFlowElements(parsed);
+      if (!normalized.length) throw new Error("No nodes or edges detected.");
+      normalized.__source = "upload";
+      state.uploadedFlow = normalized;
+      renderUploadSummary(`Ready: ${file.name} (${normalized.length} elements)`);
+    })
+    .catch((error) => {
+      state.uploadedFlow = null;
+      renderUploadSummary(`Upload failed: ${error.message}`, "error");
+    });
+}
+
+function toggleGenerateButton(disabled) {
+  if (generateBtn) generateBtn.disabled = disabled;
+}
+
+function setStatus(message, tone = "muted") {
+  if (!statusEl) return;
+  render(html`<span class=${TONE_CLASSES[tone] || TONE_CLASSES.muted}>${message || ""}</span>`, statusEl);
+}
+
+function renderUploadSummary(message = "Upload JSON to override LLM + mock flows.", tone = "muted") {
+  if (!uploadSummaryEl) return;
+  render(html`<span class=${TONE_CLASSES[tone] || TONE_CLASSES.muted}>${message}</span>`, uploadSummaryEl);
+}
+
+function updateResponsiveNodeStyle(forced) {
+  const latest = getResponsiveNodeMetrics();
+  const changed =
+    forced ||
+    latest.fontSize !== state.responsiveMetrics.fontSize ||
+    latest.textMaxWidth !== state.responsiveMetrics.textMaxWidth ||
+    latest.padding !== state.responsiveMetrics.padding ||
+    latest.spacingFactor !== state.responsiveMetrics.spacingFactor;
+  if (!changed) return;
+  state.responsiveMetrics = latest;
+  state.gallery?.forEach((card) => card.updateMetrics(state.responsiveMetrics, state.orientation));
+}
+
+function getLlmConfig() {
+  return {
+    baseUrl: state.llmConfig?.baseUrl || DEFAULT_LLM_BASE_URL,
+    apiKey: state.llmConfig?.apiKey || "",
+  };
+}
+
+function getStoredLlmConfig() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(LLM_STORAGE_KEY) || "{}");
+    return {
+      baseUrl: stored?.baseUrl || DEFAULT_LLM_BASE_URL,
+      apiKey: stored?.apiKey || "",
+    };
+  } catch (error) {
+    console.warn("Unable to read saved LLM config", error);
+    return { baseUrl: DEFAULT_LLM_BASE_URL, apiKey: "" };
+  }
+}
+
+function saveLlmConfig(config) {
+  try {
+    localStorage.setItem(LLM_STORAGE_KEY, JSON.stringify(config));
+  } catch (error) {
+    console.warn("Unable to persist LLM config", error);
+  }
+}
+
+function getSettings() {
+  if (!settingsForm) {
+    return {
+      maxNodes: 8,
+      layoutOrientation: state.orientation || "horizontal",
+      model: CONFIG.defaults?.model || "gpt-4.1-mini",
+    };
+  }
+  const formData = new FormData(settingsForm);
+  return {
+    maxNodes: Number(formData.get("maxNodes") || 8),
+    layoutOrientation: formData.get("layoutOrientation") || state.orientation || "horizontal",
+    model: (formData.get("model") || CONFIG.defaults?.model || "gpt-4.1-mini").toString(),
+  };
+}
+

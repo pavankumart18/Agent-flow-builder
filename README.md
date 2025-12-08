@@ -1,62 +1,47 @@
-# Agent Flowchart Generator
+# Agent Flowchart Builder
 
-Interactive single-page tool for visualizing multi-agent workflows. Users enter a prompt, optionally wire an OpenAI-compatible endpoint, and watch Cytoscape animate the resulting process graph node by node. The UI mirrors modern agent-builder demos but runs entirely client-side, so credentials never leave the browser.
+Agent Flowchart Builder is a pure front-end demo that mirrors modern multi-agent POCs. Type any prompt, optionally connect an OpenAI-compatible `/chat/completions` endpoint, and watch Cytoscape animate the resulting workflow node-by-node. If the LLM call fails or you prefer working offline, curated mock templates (and your own uploaded JSON) keep the experience consistent.
 
 ## Features
-
-- **LLM-backed flow creation** – Configure any OpenAI-compatible `/chat/completions` endpoint (URL, API key, model). If the call succeeds, the flow derives directly from the model response; otherwise, curated mock templates fill in.
-- **Animated Cytoscape rendering** – Nodes fade in sequentially with a horizontal breadth-first layout, rounded rectangles, and responsive typography that scales across devices.
-- **Full-width, immersive canvas** – The graph stretches edge-to-edge, auto-fits after generation, and the page scrolls into view so users immediately see the latest flow.
-- **Local persistence** – LLM settings are stored in `localStorage`, allowing rapid iteration without re-entering credentials.
-- **Helpful diagnostics** – Status banner reports request progress/errors, while the console prints raw LLM payloads for debugging malformed outputs.
+- Demo ready: Narrative copy, starter cards, and persisted settings come from `config.json`, so you can tweak the story without touching code.
+- Optional LLM integration: Use the navbar **Configure LLM** button for base URL + API key, and set the model inside the Flow Settings card. Requests hit `POST {baseUrl}/chat/completions` expecting JSON `{nodes, edges}`.
+- Self-serve data: Upload your own nodes/edges JSON, or rely on responsive mock flows that maintain the existing paddings and layout widths.
+- Multi-run gallery: Every generation spawns a new Cytoscape card appended at the bottom, so earlier flows stay visible for comparison.
+- Responsive Cytoscape canvas: Rounded rectangles, gradient nodes, animated breadth-first layout, and dark-mode aware shell.
+- State persistence: `saveform` keeps the Flow Settings (max nodes, orientation, model, uploads) in sync with what you last tried.
 
 ## Project Structure
-
 ```
 .
-├── index.html      # Bootstrap-based UI shell and Cytoscape container
-├── script.js       # Core logic: config persistence, LLM calls, graph rendering
-└── README.md       # This document
+|-- index.html   # Bootstrap shell, navbar/dark toggle, demo cards, settings panel
+|-- config.json  # Titles, narrative, starter prompts, defaults for models/orientation
+|-- script.js    # ES module that wires Cytoscape, lit-html UI, saveform persistence
+`-- README.md    # This guide
 ```
 
-No bundler is required; everything runs as plain static assets.
-
 ## Running Locally
-
-1. **Clone or download** this folder.
-2. **Open `index.html`** in any modern browser (Chrome, Edge, Firefox, Safari). Because the app is pure front-end, a local web server is optional but helpful (e.g., `npx serve`).
-
-That’s it—once loaded, you can type a prompt and click **Generate Flowchart**.
+1. Clone or download this folder.
+2. Open `index.html` in any modern browser (Chrome, Edge, Firefox, Safari). A static server (`npx serve`) avoids stricter `file://` CORS rules, but the app works without one.
+3. Click one of the demo cards or type your own prompt, then press **Generate Flowchart**.
 
 ## Optional LLM Configuration
-
-1. Expand the **LLM Configuration** card.
+1. Click the **Configure LLM** button in the navbar (powered by `bootstrap-llm-provider`).
 2. Provide:
-   - **Base URL** – e.g., `https://api.openai.com/v1` or a self-hosted compatible endpoint.
-   - **API Key** – kept only in `localStorage`.
-   - **Model** – any chat completion model ID the endpoint supports.
-3. Click **Save Settings**.
+   - **Base URL** – default `https://llmfoundry.straive.com/openai/v1`
+   - **API Key** – stored only in your browser via `localStorage`
+3. Pick the desired **Model** from the Flow Settings card (it persists with `saveform`).
 
-During generation the app will:
+During generation the app calls `POST {baseUrl}/chat/completions` with a system prompt that requests Cytoscape-ready JSON. Parsed nodes/edges stream into Cytoscape; if the payload is empty or invalid, the UI falls back to mock data without changing the layout.
 
-- Attempt to call `POST {baseUrl}/chat/completions` with the provided key/model.
-- Expect the model to return JSON containing `nodes` and `edges` arrays that match the Cytoscape schema noted in `script.js`.
-- Fall back to mock data if the response is empty, invalid JSON, or the request fails.
-
-Clear settings via the **Clear** button if you need to remove stored credentials.
+## Settings, Uploads, and Persistence
+- **Flow Settings** (collapsible card) lets you set the max node count, preferred orientation, LLM model, and optionally upload your own `nodes/edges` JSON. Uploads never leave the browser.
+- The settings form uses `saveform`, so the last good configuration loads automatically on refresh. Use the Reset button to clear local storage.
+- Dark mode, navbar controls, and every Cytoscape card respect the existing widths and paddings from the original implementation, so screenshots and embeds still line up.
 
 ## Customization Tips
-
-- **Mock templates** – Edit `getMockData` in `script.js` to add domain-specific fallback flows.
-- **Styling** – Adjust the Cytoscape style section near the top of `script.js` for colors, shapes, or animation timing.
-- **Layout behavior** – Modify `layoutOptions` or the `transform` hook if you prefer vertical orientation or different spacing.
-
-## Troubleshooting
-
-- **Empty flow but “LLM configuration” status** – Check the browser console for payload logs. The LLM may have returned invalid JSON or hit a token limit.
-- **Nothing renders** – Ensure Cytoscape loads (network tab) and that `script.js` isn’t blocked. Running from `file://` can restrict `fetch`; use a local server if LLM calls fail due to CORS.
-- **Credential safety** – All secrets stay in the browser. Clear storage (or use guest mode) if you’re on a shared machine.
+- Edit `config.json` to change titles, subtitle, narrative copy, demo cards, or default values.
+- Adjust Cytoscape styling inside `script.js -> initCy()` if you want different colors, shapes, or animations.
+- Extend `getMockData()` with additional fallback flows that match your domain.
 
 ## License
-
-This project is provided as-is for experimentation and demo purposes. Adapt or extend it to suit your workflow tooling. Contributions and suggestions are welcome! 😊
+Provided as-is for demos and experiments. Adapt it freely for your own internal or client-ready presentations.
